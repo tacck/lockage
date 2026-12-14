@@ -1,5 +1,7 @@
 import { ulid } from 'ulid';
 import { unixNow, type CoordDb } from '../db/index.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { wake } from './board.js';
 
 /**
  * §2.2 Ticket operations (model 3: a grouping unit for issues).
@@ -141,6 +143,7 @@ export function closeTicketOnMerge(cdb: CoordDb, ticketId: string): CloseTicketO
         WHERE id = ? AND status != 'closed'`,
     )
     .run(unixNow(), ticketId);
+  if (info.changes > 0) notifyTicketDependents(cdb, ticketId);
   return { ok: true, closed: info.changes > 0 };
 }
 
@@ -209,15 +212,24 @@ export function openTicket(
     repos?: string[];
     priority?: number;
     createdBy?: string | null;
+    /** 先行して解決すべきチケットの id。存在しない id があれば作成せず例外を投げる。 */
+    dependsOn?: string[];
   },
 ): Ticket {
   const db = cdb.db;
   const now = unixNow();
   const id = ulid();
   const repos = args.repos ?? [];
+  const dependsOn = [...new Set(args.dependsOn ?? [])];
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    // 先行チケットの存在を作成前に検証する (部分挿入しない)
+    for (const dep of dependsOn) {
+      if (!db.prepare('SELECT 1 FROM tickets WHERE id = ?').get(dep)) {
+        throw new TicketDependencyError(`depends_on ticket '${dep}' does not exist`);
+      }
+    }
     db.prepare(
       `INSERT INTO tickets (id, title, body, status, priority, assignee, version,
                            created_by, created_at, updated_at, host_id, origin)
@@ -242,6 +254,8 @@ export function openTicket(
          VALUES (?, ?, ?, 'local')`,
       ).run(id, repo, cdb.hostId);
     }
+    // 新規チケットは入る辺のみなので循環しない
+    for (const dep of dependsOn) insertTicketEdge(cdb, dep, id);
     db.exec('COMMIT');
     return getTicket(cdb, id)!;
   } catch (e) {
@@ -317,6 +331,8 @@ export function updateTicket(
     }
     const ticket = getTicket(cdb, args.ticketId)!;
     db.exec('COMMIT');
+    // closed への遷移時、後続チケットの担当者へ通知する (コミット後)
+    if (args.status === 'closed') notifyTicketDependents(cdb, args.ticketId);
     return { ok: true, ticket };
   } catch (e) {
     try {
@@ -330,6 +346,10 @@ export function updateTicket(
 
 export interface TicketListItem extends Ticket {
   repos: string[]; // empty = fully cross-repo
+  /** 先行チケットの id と状態 (なければ空配列) */
+  depends_on: Array<{ id: string; status: Ticket['status'] }>;
+  /** 未完了 (closed 以外) の先行チケットがあるか。警告のみでブロックはしない */
+  blocked_by_open: boolean;
 }
 
 /**
@@ -383,7 +403,15 @@ export function listTickets(
     )
     .all(...(params as never[]), limit) as unknown as Ticket[];
 
-  return rows.map((r) => ({ ...r, repos: ticketRepos(cdb, r.id) }));
+  return rows.map((r) => {
+    const deps = ticketDependencies(cdb, r.id).depends_on;
+    return {
+      ...r,
+      repos: ticketRepos(cdb, r.id),
+      depends_on: deps.map((d) => ({ id: d.id, status: d.status })),
+      blocked_by_open: deps.some((d) => d.status !== 'closed'),
+    };
+  });
 }
 
 export type LinkTaskResult =
@@ -472,4 +500,176 @@ export function linkTaskToTicket(
     throw e;
   }
   return { ok: true };
+}
+
+// ---------- チケット間の依存 (ticket_edges) ----------
+
+/** open_ticket の depends_on に存在しない id が含まれていた場合の例外 */
+export class TicketDependencyError extends Error {}
+
+/** from から blocks 辺を辿って to に到達できるか (循環検出用の DFS。from===to も到達とみなす) */
+function isTicketReachable(db: DatabaseSync, from: string, to: string): boolean {
+  if (from === to) return true;
+  const seen = new Set<string>();
+  const stack = [from];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === to) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const next = db
+      .prepare(`SELECT to_ticket FROM ticket_edges WHERE from_ticket = ? AND kind = 'blocks'`)
+      .all(cur) as unknown as Array<{ to_ticket: string }>;
+    for (const n of next) stack.push(n.to_ticket);
+  }
+  return false;
+}
+
+/** blocks 辺を 1 本追加する (PK により重複は無視 = 冪等)。 */
+function insertTicketEdge(cdb: CoordDb, fromTicket: string, toTicket: string): void {
+  cdb.db
+    .prepare(
+      `INSERT OR IGNORE INTO ticket_edges (from_ticket, to_ticket, kind, host_id, origin)
+       VALUES (?, ?, 'blocks', ?, 'local')`,
+    )
+    .run(fromTicket, toTicket, cdb.hostId);
+}
+
+export type AddTicketDependencyResult =
+  | { ok: true }
+  | { ok: false; reason: 'cycle' | 'not_found' | 'self'; detail: string };
+
+/**
+ * add_ticket_dependency — 既存の 2 チケット間に依存を追加する (from_ticket が先行し to_ticket を blocks する)。
+ * 自己参照 / 存在しない id / 循環は拒否する。同じ辺の再追加は冪等。
+ */
+export function addTicketDependency(
+  cdb: CoordDb,
+  fromTicket: string,
+  toTicket: string,
+): AddTicketDependencyResult {
+  const db = cdb.db;
+  if (fromTicket === toTicket) {
+    return { ok: false, reason: 'self', detail: 'a ticket cannot depend on itself' };
+  }
+  for (const id of [fromTicket, toTicket]) {
+    if (!db.prepare('SELECT 1 FROM tickets WHERE id = ?').get(id)) {
+      return { ok: false, reason: 'not_found', detail: `ticket '${id}' does not exist` };
+    }
+  }
+  // 循環判定と挿入を同一トランザクションで行い、並行追加による循環の混入を防ぐ
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (isTicketReachable(db, toTicket, fromTicket)) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        reason: 'cycle',
+        detail: `edge ${fromTicket}→${toTicket} would create a dependency cycle`,
+      };
+    }
+    insertTicketEdge(cdb, fromTicket, toTicket);
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (e) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* already closed */
+    }
+    throw e;
+  }
+}
+
+/** remove_ticket_dependency — 依存を削除する。辺が存在しなければ removed:false。 */
+export function removeTicketDependency(
+  cdb: CoordDb,
+  fromTicket: string,
+  toTicket: string,
+): { ok: true; removed: boolean } {
+  const info = cdb.db
+    .prepare('DELETE FROM ticket_edges WHERE from_ticket = ? AND to_ticket = ?')
+    .run(fromTicket, toTicket);
+  return { ok: true, removed: info.changes > 0 };
+}
+
+export interface TicketRef {
+  id: string;
+  title: string;
+  status: Ticket['status'];
+}
+
+/** チケットの先行 (depends_on) と後続 (blocks) の一覧。 */
+export function ticketDependencies(
+  cdb: CoordDb,
+  ticketId: string,
+): { depends_on: TicketRef[]; blocks: TicketRef[] } {
+  const db = cdb.db;
+  const depends_on = db
+    .prepare(
+      `SELECT t.id, t.title, t.status FROM ticket_edges e JOIN tickets t ON t.id = e.from_ticket
+        WHERE e.to_ticket = ? AND e.kind = 'blocks' ORDER BY t.created_at, t.id`,
+    )
+    .all(ticketId) as unknown as TicketRef[];
+  const blocks = db
+    .prepare(
+      `SELECT t.id, t.title, t.status FROM ticket_edges e JOIN tickets t ON t.id = e.to_ticket
+        WHERE e.from_ticket = ? AND e.kind = 'blocks' ORDER BY t.created_at, t.id`,
+    )
+    .all(ticketId) as unknown as TicketRef[];
+  return { depends_on, blocks };
+}
+
+/** 未完了 (closed 以外) の先行チケット。警告表示用 (操作はブロックしない)。 */
+export function openPredecessors(cdb: CoordDb, ticketId: string): TicketRef[] {
+  return ticketDependencies(cdb, ticketId).depends_on.filter((t) => t.status !== 'closed');
+}
+
+/**
+ * 先行未完了の警告。未完了の先行がなければ空オブジェクトを返し、
+ * 応答にそのまま展開できる ({ ...ticketWarnings(...) })。
+ */
+export function ticketWarnings(
+  cdb: CoordDb,
+  ticketId: string | null | undefined,
+): { warnings?: Array<{ code: 'open_predecessor_tickets'; message: string; tickets: TicketRef[] }> } {
+  if (!ticketId) return {};
+  const open = openPredecessors(cdb, ticketId);
+  if (open.length === 0) return {};
+  return {
+    warnings: [
+      {
+        code: 'open_predecessor_tickets',
+        message: `ticket '${ticketId}' depends on unfinished ticket(s): ${open.map((t) => t.id).join(', ')} (warning only, not blocked)`,
+        tickets: open,
+      },
+    ],
+  };
+}
+
+/**
+ * チケットが closed になったとき、そのチケットが先行する後続チケットの担当者へ wake を送る。
+ * task の挙動 (finalizeMergedTask) に合わせ、他の先行が未完了の場合は通知せず、
+ * 全ての先行が closed になった時点でのみ通知する。担当者なし / 後続が既に closed は対象外。
+ * wake 種別は既存の task_ready を再利用し、payload.reason で区別する (wakes.kind の CHECK を変更しないため)。
+ */
+export function notifyTicketDependents(cdb: CoordDb, ticketId: string): string[] {
+  const downstream = cdb.db
+    .prepare(
+      `SELECT t.id, t.assignee FROM ticket_edges e JOIN tickets t ON t.id = e.to_ticket
+        WHERE e.from_ticket = ? AND e.kind = 'blocks'
+          AND t.assignee IS NOT NULL AND t.status != 'closed'`,
+    )
+    .all(ticketId) as unknown as Array<{ id: string; assignee: string }>;
+  const woke = new Set<string>();
+  for (const d of downstream) {
+    if (openPredecessors(cdb, d.id).length > 0) continue; // 他の先行が残っていれば通知しない
+    wake(cdb, d.assignee, 'task_ready', {
+      reason: 'ticket_dependency_done',
+      ticket: ticketId,
+      ready_ticket: d.id,
+    });
+    woke.add(d.assignee);
+  }
+  return [...woke];
 }

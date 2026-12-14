@@ -33,6 +33,7 @@ const CORE_TOOLS = [
   'add_dependency', 'list_tasks', 'block_task', 'resume_task', 'handoff_task',
   // 2.2 tickets
   'open_ticket', 'update_ticket', 'list_tickets', 'read_ticket', 'link_task_to_ticket',
+  'add_ticket_dependency', 'remove_ticket_dependency',
   // 2.3 file coordination
   'claim_files', 'release_claim', 'list_claims', 'publish_dirty', 'list_dirty',
   // 2.5 board
@@ -859,6 +860,38 @@ test('publisher_status: even on an existing DB with no pr_updated at all, an alr
     'an unmerged/re-emitted ticket should remain in waiting-for-update as before',
   );
   assert.equal(status.pending_update_count, 1);
+
+  cdb.close();
+});
+
+test('チケット依存: open_ticket(depends_on) / add / remove / read_ticket / warnings が MCP 経由で動く', async () => {
+  const { client, cdb } = await connect();
+  const call = async (name: string, args: Record<string, unknown>) =>
+    parse(await client.callTool({ name, arguments: args }));
+
+  const a = await call('open_ticket', { title: 'A' });
+  const b = await call('open_ticket', { title: 'B', depends_on: [a.id] });
+  const bad = await call('open_ticket', { title: 'C', depends_on: ['missing'] });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, 'not_found');
+  assert.equal((await call('list_tickets', {})).length, 2);
+
+  const rb = await call('read_ticket', { ticket_id: b.id });
+  assert.deepEqual(rb.ticket.depends_on.map((t: any) => [t.id, t.status]), [[a.id, 'open']]);
+  assert.equal(rb.ticket.blocked_by_open, 1);
+  assert.equal(rb.warnings[0].code, 'open_predecessor_tickets');
+  const ra = await call('read_ticket', { ticket_id: a.id });
+  assert.deepEqual(ra.ticket.blocks.map((t: any) => t.id), [b.id]);
+
+  const upd = await call('update_ticket', { ticket_id: b.id, expected_version: b.version, status: 'in_progress' });
+  assert.equal(upd.ok, true);
+  assert.equal(upd.warnings[0].tickets[0].id, a.id);
+
+  const cyc = await call('add_ticket_dependency', { from_ticket: b.id, to_ticket: a.id });
+  assert.equal(cyc.ok, false);
+  assert.equal(cyc.reason, 'cycle');
+  assert.deepEqual(await call('remove_ticket_dependency', { from_ticket: a.id, to_ticket: b.id }), { ok: true, removed: true });
+  assert.deepEqual(await call('add_ticket_dependency', { from_ticket: a.id, to_ticket: b.id }), { ok: true });
 
   cdb.close();
 });

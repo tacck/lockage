@@ -91,6 +91,18 @@ CREATE TABLE IF NOT EXISTS task_edges (
 );
 CREATE INDEX IF NOT EXISTS idx_edges_to ON task_edges(to_task);
 
+-- ---------- ticket_edges: チケット間の依存 DAG (from_ticket が先行し to_ticket を blocks する) ----------
+-- 警告のみで操作はブロックしない (warn-never-block)。task_edges と同じ構造。
+CREATE TABLE IF NOT EXISTS ticket_edges (
+    from_ticket TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    to_ticket   TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL DEFAULT 'blocks' CHECK (kind IN ('blocks')),
+    host_id     TEXT NOT NULL,
+    origin      TEXT NOT NULL DEFAULT 'local',
+    PRIMARY KEY (from_ticket, to_ticket)
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_edges_to ON ticket_edges(to_ticket);
+
 -- ---------- claims: advisory lease over file globs ----------
 CREATE TABLE IF NOT EXISTS claims (
     id            TEXT PRIMARY KEY,

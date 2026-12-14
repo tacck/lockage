@@ -13,7 +13,13 @@ import {
   clearIntegrationBranch,
   closeTicketOnMerge,
   markTicketInProgressOnClaim,
+  addTicketDependency,
+  removeTicketDependency,
+  ticketDependencies,
+  ticketWarnings,
+  TicketDependencyError,
 } from '../src/lockage/tickets.ts';
+import { takePendingWakes } from '../src/lockage/board.ts';
 
 function freshDb() {
   return openDb({ path: ':memory:', hostId: 'test-host' });
@@ -393,5 +399,153 @@ test('mark_ticket_in_progress_on_claim: a missing ticket is not_found', () => {
   const cdb = freshDb();
   const r = markTicketInProgressOnClaim(cdb, 'NOPE');
   assert.deepEqual(r, { ok: false, reason: 'not_found' });
+  cdb.close();
+});
+
+// ---------- チケット間依存 (ticket_edges) ----------
+
+function edgeCount(cdb: ReturnType<typeof freshDb>): number {
+  return (cdb.db.prepare('SELECT COUNT(*) AS n FROM ticket_edges').get() as { n: number }).n;
+}
+
+test('add_ticket_dependency: 辺を追加でき、重複は冪等', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B' });
+  assert.deepEqual(addTicketDependency(cdb, a.id, b.id), { ok: true });
+  assert.deepEqual(addTicketDependency(cdb, a.id, b.id), { ok: true });
+  assert.equal(edgeCount(cdb), 1);
+  const d = ticketDependencies(cdb, b.id);
+  assert.deepEqual(d.depends_on.map((t) => [t.id, t.status]), [[a.id, 'open']]);
+  assert.deepEqual(ticketDependencies(cdb, a.id).blocks.map((t) => t.id), [b.id]);
+  cdb.close();
+});
+
+test('add_ticket_dependency: self / not_found / cycle (直接・間接) を拒否する', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B' });
+  const c = openTicket(cdb, { title: 'C' });
+  const self = addTicketDependency(cdb, a.id, a.id);
+  assert.ok(!self.ok && self.reason === 'self');
+  const nf = addTicketDependency(cdb, a.id, 'nope');
+  assert.ok(!nf.ok && nf.reason === 'not_found');
+  addTicketDependency(cdb, a.id, b.id);
+  addTicketDependency(cdb, b.id, c.id);
+  const direct = addTicketDependency(cdb, b.id, a.id);
+  assert.ok(!direct.ok && direct.reason === 'cycle');
+  const indirect = addTicketDependency(cdb, c.id, a.id); // A→B→C→A
+  assert.ok(!indirect.ok && indirect.reason === 'cycle');
+  assert.equal(edgeCount(cdb), 2);
+  cdb.close();
+});
+
+test('remove_ticket_dependency: 削除でき、存在しなければ removed:false', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B' });
+  addTicketDependency(cdb, a.id, b.id);
+  assert.deepEqual(removeTicketDependency(cdb, a.id, b.id), { ok: true, removed: true });
+  assert.deepEqual(removeTicketDependency(cdb, a.id, b.id), { ok: true, removed: false });
+  assert.equal(edgeCount(cdb), 0);
+  cdb.close();
+});
+
+test('open_ticket(dependsOn): 先行への辺が作られ、存在しない id なら何も作られない', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id, a.id] });
+  assert.deepEqual(ticketDependencies(cdb, b.id).depends_on.map((t) => t.id), [a.id]);
+
+  const before = listTickets(cdb).length;
+  assert.throws(() => openTicket(cdb, { title: 'C', dependsOn: [a.id, 'missing'] }), TicketDependencyError);
+  assert.equal(listTickets(cdb).length, before);
+  assert.equal(edgeCount(cdb), 1);
+  cdb.close();
+});
+
+test('list_tickets: depends_on と blocked_by_open を返す', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id] });
+  let items = listTickets(cdb);
+  const bi = items.find((t) => t.id === b.id)!;
+  assert.deepEqual(bi.depends_on, [{ id: a.id, status: 'open' }]);
+  assert.equal(bi.blocked_by_open, true);
+  assert.equal(items.find((t) => t.id === a.id)!.blocked_by_open, false);
+  closeTicketOnMerge(cdb, a.id);
+  items = listTickets(cdb);
+  assert.equal(items.find((t) => t.id === b.id)!.blocked_by_open, false);
+  cdb.close();
+});
+
+test('先行未完了でも update_ticket / claim は成功し、warnings が付く (warn-never-block)', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id] });
+  const r = updateTicket(cdb, { ticketId: b.id, expectedVersion: b.version, status: 'in_progress' });
+  assert.ok(r.ok);
+  const w = ticketWarnings(cdb, b.id);
+  assert.equal(w.warnings?.[0].code, 'open_predecessor_tickets');
+  assert.deepEqual(w.warnings?.[0].tickets.map((t) => t.id), [a.id]);
+
+  const t = createTask(cdb, { repo: 'r', title: 't', ticketId: b.id });
+  const c = claimTask(cdb, t.id, 'agent-1', t.version);
+  assert.ok(c.ok);
+
+  closeTicketOnMerge(cdb, a.id);
+  assert.deepEqual(ticketWarnings(cdb, b.id), {});
+  assert.deepEqual(ticketWarnings(cdb, null), {});
+  cdb.close();
+});
+
+test('先行チケット close で後続の担当者へ wake が届く (updateTicket / closeTicketOnMerge)', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id] });
+  updateTicket(cdb, { ticketId: b.id, expectedVersion: b.version, assignee: 'agent-b' });
+  const a2 = getTicket(cdb, a.id)!;
+  updateTicket(cdb, { ticketId: a.id, expectedVersion: a2.version, status: 'closed' });
+  const wakes = takePendingWakes(cdb, 'agent-b', 'task_ready');
+  assert.equal(wakes.length, 1);
+  assert.deepEqual(JSON.parse(wakes[0].payload!), {
+    reason: 'ticket_dependency_done',
+    ticket: a.id,
+    ready_ticket: b.id,
+  });
+
+  // closeTicketOnMerge 経路
+  const c = openTicket(cdb, { title: 'C' });
+  const d = openTicket(cdb, { title: 'D', dependsOn: [c.id] });
+  updateTicket(cdb, { ticketId: d.id, expectedVersion: d.version, assignee: 'agent-d' });
+  closeTicketOnMerge(cdb, c.id);
+  assert.equal(takePendingWakes(cdb, 'agent-d', 'task_ready').length, 1);
+  cdb.close();
+});
+
+test('wake: 担当者なし / 他の先行が未完了の間は届かない', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const x = openTicket(cdb, { title: 'X' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id, x.id] });
+  // 担当者なし
+  closeTicketOnMerge(cdb, a.id);
+  assert.equal((cdb.db.prepare('SELECT COUNT(*) AS n FROM wakes').get() as { n: number }).n, 0);
+  // 担当者あり、ただし X が未完了の間は通知しない → X が閉じた時点で通知
+  const b1 = getTicket(cdb, b.id)!;
+  updateTicket(cdb, { ticketId: b.id, expectedVersion: b1.version, assignee: 'agent-b' });
+  assert.equal((cdb.db.prepare('SELECT COUNT(*) AS n FROM wakes').get() as { n: number }).n, 0);
+  closeTicketOnMerge(cdb, x.id);
+  assert.equal(takePendingWakes(cdb, 'agent-b', 'task_ready').length, 1);
+  cdb.close();
+});
+
+test('ticket_edges: チケット削除で辺が CASCADE 削除される', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id] });
+  cdb.db.prepare('DELETE FROM tickets WHERE id = ?').run(a.id);
+  assert.equal(edgeCount(cdb), 0);
+  assert.equal(getTicket(cdb, b.id)!.id, b.id);
   cdb.close();
 });
