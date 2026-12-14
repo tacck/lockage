@@ -471,11 +471,11 @@ test('list_tickets: depends_on と blocked_by_open を返す', () => {
   let items = listTickets(cdb);
   const bi = items.find((t) => t.id === b.id)!;
   assert.deepEqual(bi.depends_on, [{ id: a.id, status: 'open' }]);
-  assert.equal(bi.blocked_by_open, true);
-  assert.equal(items.find((t) => t.id === a.id)!.blocked_by_open, false);
+  assert.equal(bi.blocked_by_open, 1);
+  assert.equal(items.find((t) => t.id === a.id)!.blocked_by_open, 0);
   closeTicketOnMerge(cdb, a.id);
   items = listTickets(cdb);
-  assert.equal(items.find((t) => t.id === b.id)!.blocked_by_open, false);
+  assert.equal(items.find((t) => t.id === b.id)!.blocked_by_open, 0);
   cdb.close();
 });
 
@@ -547,5 +547,55 @@ test('ticket_edges: チケット削除で辺が CASCADE 削除される', () => 
   cdb.db.prepare('DELETE FROM tickets WHERE id = ?').run(a.id);
   assert.equal(edgeCount(cdb), 0);
   assert.equal(getTicket(cdb, b.id)!.id, b.id);
+  cdb.close();
+});
+
+test('wake: closed への再更新では重複通知しない', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id] });
+  updateTicket(cdb, { ticketId: b.id, expectedVersion: b.version, assignee: 'agent-b' });
+  const a1 = getTicket(cdb, a.id)!;
+  const r1 = updateTicket(cdb, { ticketId: a.id, expectedVersion: a1.version, status: 'closed' });
+  assert.ok(r1.ok);
+  const a2 = getTicket(cdb, a.id)!;
+  // closed のまま再度 closed を送っても通知は増えない
+  const r2 = updateTicket(cdb, { ticketId: a.id, expectedVersion: a2.version, status: 'closed' });
+  assert.ok(r2.ok);
+  assert.equal(takePendingWakes(cdb, 'agent-b', 'task_ready').length, 1);
+  cdb.close();
+});
+
+test('blocked_by_open: list_tickets と read 系 (ticketDependencies) で同じ件数を返す', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const x = openTicket(cdb, { title: 'X' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id, x.id] });
+  const open = (id: string) =>
+    ticketDependencies(cdb, id).depends_on.filter((t) => t.status !== 'closed').length;
+  const fromList = () => listTickets(cdb).find((t) => t.id === b.id)!.blocked_by_open;
+  assert.equal(typeof fromList(), 'number');
+  assert.equal(fromList(), 2);
+  assert.equal(fromList(), open(b.id));
+  closeTicketOnMerge(cdb, a.id);
+  assert.equal(fromList(), 1);
+  assert.equal(fromList(), open(b.id));
+  cdb.close();
+});
+
+test('wake: 複数先行の最後の 1 件が close された時点で 1 回だけ通知する', () => {
+  const cdb = freshDb();
+  const a = openTicket(cdb, { title: 'A' });
+  const x = openTicket(cdb, { title: 'X' });
+  const b = openTicket(cdb, { title: 'B', dependsOn: [a.id, x.id] });
+  updateTicket(cdb, { ticketId: b.id, expectedVersion: b.version, assignee: 'agent-b' });
+  const a1 = getTicket(cdb, a.id)!;
+  updateTicket(cdb, { ticketId: a.id, expectedVersion: a1.version, status: 'closed' });
+  assert.equal(takePendingWakes(cdb, 'agent-b', 'task_ready').length, 0);
+  const x1 = getTicket(cdb, x.id)!;
+  updateTicket(cdb, { ticketId: x.id, expectedVersion: x1.version, status: 'closed' });
+  const wakes = takePendingWakes(cdb, 'agent-b', 'task_ready');
+  assert.equal(wakes.length, 1);
+  assert.equal(JSON.parse(wakes[0].payload!).ticket, x.id);
   cdb.close();
 });

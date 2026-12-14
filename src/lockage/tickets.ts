@@ -143,7 +143,13 @@ export function closeTicketOnMerge(cdb: CoordDb, ticketId: string): CloseTicketO
         WHERE id = ? AND status != 'closed'`,
     )
     .run(unixNow(), ticketId);
-  if (info.changes > 0) notifyTicketDependents(cdb, ticketId);
+  if (info.changes > 0) {
+    try {
+      notifyTicketDependents(cdb, ticketId);
+    } catch {
+      /* 通知は補助的。失敗しても close 結果は返す */
+    }
+  }
   return { ok: true, closed: info.changes > 0 };
 }
 
@@ -317,6 +323,10 @@ export function updateTicket(
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    // 再 close での wake 重複を避けるため、更新前の status を読む (同一トランザクション内)
+    const before = db.prepare('SELECT status FROM tickets WHERE id = ?').get(args.ticketId) as
+      | { status: Ticket['status'] }
+      | undefined;
     const info = db
       .prepare(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ? AND version = ?`)
       .run(...(params as never[]), args.ticketId, args.expectedVersion);
@@ -331,8 +341,15 @@ export function updateTicket(
     }
     const ticket = getTicket(cdb, args.ticketId)!;
     db.exec('COMMIT');
-    // closed への遷移時、後続チケットの担当者へ通知する (コミット後)
-    if (args.status === 'closed') notifyTicketDependents(cdb, args.ticketId);
+    // 非 closed から closed への遷移時のみ、後続チケットの担当者へ通知する (コミット後)。
+    // 通知は補助的なので、wake 挿入に失敗しても更新済みの結果を返す (再試行は version 競合になるため)
+    if (args.status === 'closed' && before && before.status !== 'closed') {
+      try {
+        notifyTicketDependents(cdb, args.ticketId);
+      } catch {
+        /* 通知失敗で更新結果を失わない */
+      }
+    }
     return { ok: true, ticket };
   } catch (e) {
     try {
@@ -348,8 +365,8 @@ export interface TicketListItem extends Ticket {
   repos: string[]; // empty = fully cross-repo
   /** 先行チケットの id と状態 (なければ空配列) */
   depends_on: Array<{ id: string; status: Ticket['status'] }>;
-  /** 未完了 (closed 以外) の先行チケットがあるか。警告のみでブロックはしない */
-  blocked_by_open: boolean;
+  /** 未完了 (closed 以外) の先行チケットの件数 (read_ticket と同じ型)。警告のみでブロックはしない */
+  blocked_by_open: number;
 }
 
 /**
@@ -409,7 +426,7 @@ export function listTickets(
       ...r,
       repos: ticketRepos(cdb, r.id),
       depends_on: deps.map((d) => ({ id: d.id, status: d.status })),
-      blocked_by_open: deps.some((d) => d.status !== 'closed'),
+      blocked_by_open: deps.filter((d) => d.status !== 'closed').length,
     };
   });
 }

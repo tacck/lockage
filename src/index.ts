@@ -553,7 +553,7 @@ export function buildServer(
     'list_tickets',
     {
       description:
-        'List and search tickets (regardless of status/query, highest priority first, oldest first on ties). Filter by status. Passing repo returns tickets related to that repo plus tickets related to any repo. query full-text searches the title and body. Each ticket carries repos (empty means it relates to any repo), depends_on (prerequisite ids and statuses), and blocked_by_open (true if any prerequisite is not closed).',
+        'List and search tickets (regardless of status/query, highest priority first, oldest first on ties). Filter by status. Passing repo returns tickets related to that repo plus tickets related to any repo. query full-text searches the title and body. Each ticket carries repos (empty means it relates to any repo), depends_on (prerequisite ids and statuses), and blocked_by_open (count of prerequisites not closed).',
       inputSchema: {
         status: z.enum(['open', 'in_progress', 'closed']).optional(),
         repo: z.string().optional(),
