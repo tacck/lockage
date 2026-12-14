@@ -117,6 +117,12 @@ Even in an environment where the skill is unavailable, you can work by following
 
 > For the detailed procedure, parameters, handling on failure of each stage, see the **lockage-workflow skill**.
 
+### Ticket dependencies (warn only)
+
+A ticket can name prerequisite tickets with `open_ticket(depends_on)` / `add_ticket_dependency` / `remove_ticket_dependency`.
+Check `depends_on` / `blocked_by_open` / `blocks` with `read_ticket`. If `claim_task` / `update_ticket(in_progress)` / `read_ticket`
+returns `warnings`, prefer the prerequisite ticket (nothing is blocked). When a `task_ready` wake with `reason:"ticket_dependency_done"` arrives, start the dependent work.
+
 ### How to set priority
 
 When you open with `open_ticket` / `create_task` or revisit with `update_ticket`, set `priority` (an integer, default `0`) with the following direction and guide.

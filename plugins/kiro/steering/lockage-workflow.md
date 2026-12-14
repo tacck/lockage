@@ -216,6 +216,18 @@ earlier fix, so pass the integration branch to `base_ref`.
 > **Note on cleanup**: restoring files broken by mutation testing and the like with `git checkout -- <path>` should be done
 > **only after committing**. Restoring while uncommitted rolls back the fixes you made in the meantime too.
 
+## Ticket dependencies
+
+A ticket can name prerequisite tickets with `open_ticket(depends_on)` / `add_ticket_dependency` / `remove_ticket_dependency`.
+It is warn-only: nothing is blocked.
+
+```
+□ read_ticket(ticket_id) to check depends_on / blocked_by_open / blocks before starting
+□ if claim_task / update_ticket(in_progress) / read_ticket returns warnings, prefer working on the prerequisite ticket first
+  → the warning does not stop you. If you proceed anyway, tell the user why
+□ when a task_ready wake with payload reason:"ticket_dependency_done" arrives, the prerequisite is closed, so start the dependent work
+```
+
 ## How to set priority
 
 The `priority` (an integer, default `0`) you set when opening with `open_ticket` / `create_task` or revisiting with `update_ticket` is

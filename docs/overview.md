@@ -193,6 +193,12 @@ sequenceDiagram
 
 When a task becomes done, a `task_ready` wake flies to the assignees of downstream tasks that were waiting on it via `depends_on`. The downstream assignee's `wait_for_unblock` wakes with `woke_by:"task_ready"` and can start right away.
 
+### 4.3 Ticket dependencies (warn only)
+
+A ticket can name prerequisite tickets (tickets to resolve first) explicitly instead of leaving it to comments. Set them with `open_ticket(depends_on)`, or add and remove them later with `add_ticket_dependency` / `remove_ticket_dependency`. Edges are stored in `ticket_edges`, and an edge that would form a cycle is rejected. `read_ticket` returns `depends_on`, `blocked_by_open` (prerequisites not yet closed) and `blocks`; `list_tickets` returns `depends_on` and `blocked_by_open` per item.
+
+This follows the same warn-never-block principle as file coordination (section 6). `claim_task`, `update_ticket(status:"in_progress")` and `read_ticket` return `warnings` while a prerequisite is unfinished, but never refuse the operation. When a prerequisite ticket closes, a `task_ready` wake (payload `reason:"ticket_dependency_done"`) flies to the assignees of the dependent tickets' tasks, so `wait_for_unblock` wakes with `woke_by:"task_ready"`.
+
 ---
 
 ## 5. Handoff and interruption

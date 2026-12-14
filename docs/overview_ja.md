@@ -193,6 +193,12 @@ sequenceDiagram
 
 あるタスクが done になると、それを `depends_on` で待っていた下流タスクの担当に `task_ready` wake が飛びます。下流の担当は `wait_for_unblock` が `woke_by:"task_ready"` で起き、すぐ着手できます。
 
+### 4.3 チケット間の依存（警告のみ）
+
+チケットには、コメントではなく明示的に先行チケット（先に解決するチケット）を指定できます。`open_ticket(depends_on)` で起票時に指定するか、`add_ticket_dependency` / `remove_ticket_dependency` で後から追加・削除します。辺は `ticket_edges` に保存され、循環になる辺は拒否されます。`read_ticket` は `depends_on`、`blocked_by_open`（未完了の先行）、`blocks` を返し、`list_tickets` は各件に `depends_on` と `blocked_by_open` を付けます。
+
+方針はファイル調整（6 章）と同じ warn-never-block です。先行が未完了のとき、`claim_task`、`update_ticket(status:"in_progress")`、`read_ticket` は `warnings` を返しますが、操作は拒否しません。先行チケットが close されると、依存側チケットのタスク担当へ `task_ready` wake（payload `reason:"ticket_dependency_done"`）が飛び、`wait_for_unblock` が `woke_by:"task_ready"` で起きます。
+
 ---
 
 ## 5. 引き継ぎと中断
