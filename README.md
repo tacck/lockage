@@ -172,7 +172,7 @@ A ticket is a cross-cutting, long-lived, un-claimed aggregation unit for issues.
 
 | Tool | Role |
 |---|---|
-| `open_ticket` | Open a ticket (`repos` omitted/empty = cross-cutting over all. The body is FTS5-indexed. `depends_on` sets prerequisite tickets; a non-existent id is rejected and nothing is created) |
+| `open_ticket` | Open a ticket (`repos` omitted/empty = cross-cutting over all. The body is FTS5-indexed. `depends_on` sets prerequisite tickets; a non-existent id is rejected and nothing is created: returns `{ok:false, reason:"not_found", detail}`; on success returns the ticket object as-is) |
 | `add_ticket_dependency` | Set a dependency between existing tickets (`from_ticket` is the prerequisite of `to_ticket`. Cycles are rejected, duplicates are idempotent. Warning only: never blocks. When all prerequisites are closed, the assignee of `to_ticket` and the assignees of its unfinished tasks get a `ticket_ready` wake) |
 | `remove_ticket_dependency` | Remove a ticket dependency (`removed:false` if it does not exist) |
 | `update_ticket` | Update a ticket (`version-CAS`. A conflict returns `conflict` and does not block) |

@@ -172,7 +172,7 @@ MCP ツールとして以下を公開しています。`agent_id` は各エー�
 
 | ツール | 役割 |
 |---|---|
-| `open_ticket` | チケット起票（`repos` 省略／空 = 全横断。本文は FTS5 索引化。`depends_on` で先行チケットを指定。存在しない id は拒否し何も作らない） |
+| `open_ticket` | チケット起票（`repos` 省略／空 = 全横断。本文は FTS5 索引化。`depends_on` で先行チケットを指定。存在しない id は拒否し何も作らず `{ok:false, reason:"not_found", detail}` を返す。成功時はチケットのオブジェクトをそのまま返す） |
 | `add_ticket_dependency` | 既存チケット間に依存を張る（`from_ticket` が `to_ticket` の先行。循環は拒否、重複は冪等。警告のみでブロックしない。全先行が `closed` になると `to_ticket` の担当者とその未完了タスクの担当へ `ticket_ready` を wake） |
 | `remove_ticket_dependency` | チケット間の依存を削除（辺がなければ `removed:false`） |
 | `update_ticket` | チケット更新（`version-CAS`。競合は `conflict` 返却でブロックしない） |

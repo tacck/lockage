@@ -448,7 +448,7 @@ export function buildServer(
     'open_ticket',
     {
       description:
-        'Create a ticket. A ticket groups multiple tasks and is a work unit that eventually becomes a PR from an integration branch; it is not claimed (it is distinct from a GitHub Issue). Omitting or leaving repos empty makes a ticket that relates to any repo. The title and body are full-text searchable via list_tickets\' query.',
+        'Create a ticket. A ticket groups multiple tasks and is a work unit that eventually becomes a PR from an integration branch; it is not claimed (it is distinct from a GitHub Issue). Omitting or leaving repos empty makes a ticket that relates to any repo. The title and body are full-text searchable via list_tickets\' query. On success it returns the ticket object as-is. If a depends_on id does not exist, nothing is created and it returns {ok:false, reason:"not_found", detail}.',
       inputSchema: {
         title: z.string(),
         body: z.string().nullable().optional(),

@@ -592,14 +592,15 @@ export function addTicketDependency(
   if (fromTicket === toTicket) {
     return { ok: false, reason: 'self', detail: 'a ticket cannot depend on itself' };
   }
-  for (const id of [fromTicket, toTicket]) {
-    if (!db.prepare('SELECT 1 FROM tickets WHERE id = ?').get(id)) {
-      return { ok: false, reason: 'not_found', detail: `ticket '${id}' does not exist` };
-    }
-  }
-  // 循環判定と挿入を同一トランザクションで行い、並行追加による循環の混入を防ぐ
+  // 存在確認・循環判定・挿入を同一トランザクションで行い、並行追加や確認直後の削除による競合を防ぐ
   db.exec('BEGIN IMMEDIATE');
   try {
+    for (const id of [fromTicket, toTicket]) {
+      if (!db.prepare('SELECT 1 FROM tickets WHERE id = ?').get(id)) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'not_found', detail: `ticket '${id}' does not exist` };
+      }
+    }
     if (isTicketReachable(db, toTicket, fromTicket)) {
       db.exec('ROLLBACK');
       return {

@@ -82,7 +82,7 @@ lockage/
 ├── src/
 │   ├── index.ts          MCP サーバ本体（stdio + 全ツール登録）
 │   ├── db/
-│   │   ├── schema.sql     SQLite スキーマ（テーブル15 + FTS5 1）
+│   │   ├── schema.sql     SQLite スキーマ（テーブル14 + FTS5 1）
 │   │   └── index.ts       DB 接続・PRAGMA・スキーマ冪等適用
 │   └── lockage/          協調ロジック
 │       ├── claim.ts       原子 CAS claim / lease sweep / heartbeat
