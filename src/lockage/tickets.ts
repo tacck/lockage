@@ -420,8 +420,31 @@ export function listTickets(
     )
     .all(...(params as never[]), limit) as unknown as Ticket[];
 
+  // 依存辺は一覧対象の全チケット分を 1 クエリで取得してメモリ上でグループ化する (N+1 回避)
+  const depsByTicket = new Map<string, Array<{ id: string; status: Ticket['status'] }>>();
+  if (rows.length > 0) {
+    const ids = rows.map((r) => r.id);
+    const edges = db
+      .prepare(
+        `SELECT e.to_ticket AS to_id, t.id AS id, t.status AS status
+           FROM ticket_edges e JOIN tickets t ON t.id = e.from_ticket
+          WHERE e.kind = 'blocks' AND e.to_ticket IN (${ids.map(() => '?').join(',')})
+          ORDER BY t.created_at, t.id`,
+      )
+      .all(...(ids as never[])) as unknown as Array<{
+      to_id: string;
+      id: string;
+      status: Ticket['status'];
+    }>;
+    for (const e of edges) {
+      const list = depsByTicket.get(e.to_id) ?? [];
+      list.push({ id: e.id, status: e.status });
+      depsByTicket.set(e.to_id, list);
+    }
+  }
+
   return rows.map((r) => {
-    const deps = ticketDependencies(cdb, r.id).depends_on;
+    const deps = depsByTicket.get(r.id) ?? [];
     return {
       ...r,
       repos: ticketRepos(cdb, r.id),
@@ -607,7 +630,16 @@ export function removeTicketDependency(
   const info = cdb.db
     .prepare('DELETE FROM ticket_edges WHERE from_ticket = ? AND to_ticket = ?')
     .run(fromTicket, toTicket);
-  return { ok: true, removed: info.changes > 0 };
+  const removed = info.changes > 0;
+  if (removed) {
+    // 最後の未完了の先行を外して後続が unblock された場合も通知する (先行が closed なら close 時と同じ扱い)
+    try {
+      notifyTicketReady(cdb, fromTicket, toTicket);
+    } catch {
+      /* 通知は補助的。失敗しても削除結果は返す */
+    }
+  }
+  return { ok: true, removed };
 }
 
 export interface TicketRef {
@@ -665,28 +697,60 @@ export function ticketWarnings(
 }
 
 /**
+ * 後続チケットの通知先。チケットの担当者ラベル (tickets.assignee) と、
+ * 配下の未完了タスク (done/abandoned 以外) の担当エージェントを重複排除して返す。
+ */
+function ticketNotifyTargets(cdb: CoordDb, ticketId: string, ticketAssignee: string | null): string[] {
+  const targets = new Set<string>();
+  if (ticketAssignee) targets.add(ticketAssignee);
+  const rows = cdb.db
+    .prepare(
+      `SELECT DISTINCT assignee FROM tasks
+        WHERE ticket_id = ? AND assignee IS NOT NULL AND status NOT IN ('done','abandoned')`,
+    )
+    .all(ticketId) as unknown as Array<{ assignee: string }>;
+  for (const r of rows) targets.add(r.assignee);
+  return [...targets];
+}
+
+/**
+ * 後続チケット downstreamId の未完了の先行が無く closed でもなければ、先行 sourceTicketId の完了を通知する。
+ * 宛先はチケット担当者と配下の未完了タスク担当者 (重複排除)。どちらも無ければ通知しない。
+ */
+function notifyTicketReady(cdb: CoordDb, sourceTicketId: string, downstreamId: string): string[] {
+  const t = cdb.db
+    .prepare('SELECT assignee, status FROM tickets WHERE id = ?')
+    .get(downstreamId) as { assignee: string | null; status: string } | undefined;
+  if (!t || t.status === 'closed') return [];
+  if (openPredecessors(cdb, downstreamId).length > 0) return []; // 他の先行が残っていれば通知しない
+  const targets = ticketNotifyTargets(cdb, downstreamId, t.assignee);
+  for (const target of targets) {
+    wake(cdb, target, 'ticket_ready', {
+      reason: 'ticket_dependency_done',
+      ticket: sourceTicketId,
+      ready_ticket: downstreamId,
+    });
+  }
+  return targets;
+}
+
+/**
  * チケットが closed になったとき、そのチケットが先行する後続チケットの担当者へ wake を送る。
  * task の挙動 (finalizeMergedTask) に合わせ、他の先行が未完了の場合は通知せず、
- * 全ての先行が closed になった時点でのみ通知する。担当者なし / 後続が既に closed は対象外。
- * wake 種別は既存の task_ready を再利用し、payload.reason で区別する (wakes.kind の CHECK を変更しないため)。
+ * 全ての先行が closed になった時点でのみ通知する。後続が既に closed、または
+ * チケット担当者もタスク担当者もいない場合は対象外。
+ * wake 種別は ticket_ready (task_ready とは別。taskId 指定の wait_for_unblock を誤起床させないため)。
  */
 export function notifyTicketDependents(cdb: CoordDb, ticketId: string): string[] {
   const downstream = cdb.db
     .prepare(
-      `SELECT t.id, t.assignee FROM ticket_edges e JOIN tickets t ON t.id = e.to_ticket
-        WHERE e.from_ticket = ? AND e.kind = 'blocks'
-          AND t.assignee IS NOT NULL AND t.status != 'closed'`,
+      `SELECT e.to_ticket AS id FROM ticket_edges e
+        WHERE e.from_ticket = ? AND e.kind = 'blocks'`,
     )
-    .all(ticketId) as unknown as Array<{ id: string; assignee: string }>;
+    .all(ticketId) as unknown as Array<{ id: string }>;
   const woke = new Set<string>();
   for (const d of downstream) {
-    if (openPredecessors(cdb, d.id).length > 0) continue; // 他の先行が残っていれば通知しない
-    wake(cdb, d.assignee, 'task_ready', {
-      reason: 'ticket_dependency_done',
-      ticket: ticketId,
-      ready_ticket: d.id,
-    });
-    woke.add(d.assignee);
+    for (const target of notifyTicketReady(cdb, ticketId, d.id)) woke.add(target);
   }
   return [...woke];
 }

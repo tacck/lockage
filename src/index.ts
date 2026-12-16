@@ -492,7 +492,7 @@ export function buildServer(
     'add_ticket_dependency',
     {
       description:
-        'Add a dependency between two existing tickets. to_ticket depends on from_ticket (from_ticket is the prerequisite to resolve first). Warning only: it never blocks update_ticket / claim_task / close. When from_ticket is closed (and all other prerequisites are closed), the assignee of to_ticket gets a task_ready wake. If it would create a cycle, returns {ok:false, reason:"cycle"}; "not_found" if a ticket is missing; "self" if both ids are the same. Re-adding the same edge is idempotent.',
+        'Add a dependency between two existing tickets. to_ticket depends on from_ticket (from_ticket is the prerequisite to resolve first). Warning only: it never blocks update_ticket / claim_task / close. When from_ticket is closed (and all other prerequisites are closed), the assignee of to_ticket (and the assignees of its unfinished tasks) gets a ticket_ready wake. If it would create a cycle, returns {ok:false, reason:"cycle"}; "not_found" if a ticket is missing; "self" if both ids are the same. Re-adding the same edge is idempotent.',
       inputSchema: {
         from_ticket: z.string().describe('the prerequisite ticket (resolved first)'),
         to_ticket: z.string().describe('the dependent ticket (waits for from_ticket)'),
@@ -1049,7 +1049,7 @@ export function buildServer(
     'wait_for_unblock',
     {
       description:
-        'Wait once until one of the following happens: a task you are waiting on becomes ready; an unread board post addressed to you or to everyone; an overlap with another agent; or timeout. Returns what woke you via woke_by. Unread is counted from where you last read, so a post that arrived while you were working or between waits still wakes you; the returned posts are then marked read. Posts addressed to you count from the start even before your first call (e.g. a handoff_task to you before you launched), posts to everyone from your first lockage call made as yourself (e.g. the post_board that names you; block_task / resume_task / handoff_task do not count, as they may be called on your behalf). At most 100 posts per call; the rest wake the next call. Your own posts and ticket_ready / pr_opened / pr_updated / pr_merged do not wake you (read_board still returns them). Use it instead of repeatedly polling lists.',
+        'Wait once until one of the following happens: a task you are waiting on becomes ready (woke_by task_ready); a prerequisite ticket of yours closes (woke_by ticket_ready); an unread board post addressed to you or to everyone; an overlap with another agent; or timeout. Returns what woke you via woke_by. Unread is counted from where you last read, so a post that arrived while you were working or between waits still wakes you; the returned posts are then marked read. Posts addressed to you count from the start even before your first call (e.g. a handoff_task to you before you launched), posts to everyone from your first lockage call made as yourself (e.g. the post_board that names you; block_task / resume_task / handoff_task do not count, as they may be called on your behalf). At most 100 posts per call; the rest wake the next call. Your own posts and ticket_ready / pr_opened / pr_updated / pr_merged do not wake you (read_board still returns them). Use it instead of repeatedly polling lists.',
       inputSchema: {
         agent_id: z.string(),
         task_id: z.string().optional().describe('the task whose dependency resolution you are waiting for'),

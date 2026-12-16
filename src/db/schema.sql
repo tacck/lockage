@@ -256,8 +256,8 @@ CREATE INDEX IF NOT EXISTS idx_merge_state ON merge_queue(state, seq);
 CREATE TABLE IF NOT EXISTS wakes (
     id            TEXT PRIMARY KEY,
     target        TEXT NOT NULL,               -- the agent_id to wake
-    kind          TEXT NOT NULL                -- overlap|task_ready|board (currently only overlap goes through this table)
-                     CHECK (kind IN ('overlap','task_ready','board')),
+    kind          TEXT NOT NULL                -- overlap|task_ready|ticket_ready|board
+                     CHECK (kind IN ('overlap','task_ready','ticket_ready','board')),
     payload       TEXT,                        -- JSON (originating agent / files, etc.)
     created_at    INTEGER NOT NULL,
     consumed_at   INTEGER,                     -- consumed time (NULL = pending)

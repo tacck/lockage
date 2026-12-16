@@ -255,6 +255,7 @@ export function migrate(db: DatabaseSync): void {
     db.exec(`ALTER TABLE board_messages ADD COLUMN resolved_by TEXT`);
   }
   migrateBoardKindCheck(db);
+  migrateWakesKindCheck(db);
 }
 
 /**
@@ -298,6 +299,48 @@ function migrateBoardKindCheck(db: DatabaseSync): void {
       ALTER TABLE board_messages_new RENAME TO board_messages;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_board_seq ON board_messages(seq);
       CREATE INDEX IF NOT EXISTS idx_board_to  ON board_messages(to_agent, seq);
+    `);
+    db.exec('COMMIT');
+  } catch (e) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* already closed */
+    }
+    throw e;
+  }
+}
+
+/**
+ * wakes.kind の CHECK に 'ticket_ready' を加える。SQLite は CHECK を ALTER で変更できないため、
+ * 既存 DDL に 'ticket_ready' が無ければテーブルを再構築する (_new 作成 → コピー → DROP → RENAME → index 再作成)。
+ * 新規 DB (schema.sql が既に ticket_ready を含む) では何もしない。
+ */
+function migrateWakesKindCheck(db: DatabaseSync): void {
+  const row = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='wakes'`)
+    .get() as { sql: string } | undefined;
+  if (!row || row.sql.includes('ticket_ready')) return;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE wakes_new (
+        id            TEXT PRIMARY KEY,
+        target        TEXT NOT NULL,
+        kind          TEXT NOT NULL
+                         CHECK (kind IN ('overlap','task_ready','ticket_ready','board')),
+        payload       TEXT,
+        created_at    INTEGER NOT NULL,
+        consumed_at   INTEGER,
+        host_id       TEXT NOT NULL,
+        origin        TEXT NOT NULL DEFAULT 'local'
+      );
+      INSERT INTO wakes_new (id, target, kind, payload, created_at, consumed_at, host_id, origin)
+        SELECT id, target, kind, payload, created_at, consumed_at, host_id, origin FROM wakes;
+      DROP TABLE wakes;
+      ALTER TABLE wakes_new RENAME TO wakes;
+      CREATE INDEX IF NOT EXISTS idx_wakes_pending ON wakes(target, kind, consumed_at);
     `);
     db.exec('COMMIT');
   } catch (e) {

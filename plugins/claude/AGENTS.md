@@ -121,7 +121,7 @@ Even in an environment where the skill is unavailable, you can work by following
 
 A ticket can name prerequisite tickets with `open_ticket(depends_on)` / `add_ticket_dependency` / `remove_ticket_dependency`.
 Check `depends_on` / `blocked_by_open` / `blocks` with `read_ticket`. If `claim_task` / `update_ticket(in_progress)` / `read_ticket`
-returns `warnings`, prefer the prerequisite ticket (nothing is blocked). When a `task_ready` wake with `reason:"ticket_dependency_done"` arrives, start the dependent work.
+returns `warnings`, prefer the prerequisite ticket (nothing is blocked). When a `ticket_ready` wake (`woke_by:"ticket_ready"`, `reason:"ticket_dependency_done"`) arrives, start the dependent work.
 
 ### How to set priority
 

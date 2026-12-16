@@ -173,7 +173,7 @@ A ticket is a cross-cutting, long-lived, un-claimed aggregation unit for issues.
 | Tool | Role |
 |---|---|
 | `open_ticket` | Open a ticket (`repos` omitted/empty = cross-cutting over all. The body is FTS5-indexed. `depends_on` sets prerequisite tickets; a non-existent id is rejected and nothing is created) |
-| `add_ticket_dependency` | Set a dependency between existing tickets (`from_ticket` is the prerequisite of `to_ticket`. Cycles are rejected, duplicates are idempotent. Warning only: never blocks. When all prerequisites are closed, the assignee of `to_ticket` gets a `task_ready` wake) |
+| `add_ticket_dependency` | Set a dependency between existing tickets (`from_ticket` is the prerequisite of `to_ticket`. Cycles are rejected, duplicates are idempotent. Warning only: never blocks. When all prerequisites are closed, the assignee of `to_ticket` and the assignees of its unfinished tasks get a `ticket_ready` wake) |
 | `remove_ticket_dependency` | Remove a ticket dependency (`removed:false` if it does not exist) |
 | `update_ticket` | Update a ticket (`version-CAS`. A conflict returns `conflict` and does not block) |
 | `list_tickets` | List/search (each item carries `depends_on`/`blocked_by_open`. descending `priority`, older first on ties. `status`/`repo`/`query` for FTS5 full-text search. `limit` defaults to 100. When `repo` is given, cross-cutting ones are included too) |
@@ -232,7 +232,7 @@ An advisory lock so that multiple `lockage-publish` processes launched at once d
 
 | Tool | Role |
 |---|---|
-| `wait_for_unblock` | Long-poll. Blocks until one of "dependency task ready / unread board post addressed to you or to all / overlap / timeout," and returns the reason (`woke_by`). Returned posts are marked read |
+| `wait_for_unblock` | Long-poll. Blocks until one of "dependency task ready (`task_ready`) / prerequisite ticket closed (`ticket_ready`) / unread board post addressed to you or to all / overlap / timeout," and returns the reason (`woke_by`). Returned posts are marked read |
 
 #### Read / unread on the board
 

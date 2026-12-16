@@ -225,7 +225,7 @@ It is warn-only: nothing is blocked.
 □ read_ticket(ticket_id) to check depends_on / blocked_by_open / blocks before starting
 □ if claim_task / update_ticket(in_progress) / read_ticket returns warnings, prefer working on the prerequisite ticket first
   → the warning does not stop you. If you proceed anyway, tell the user why
-□ when a task_ready wake with payload reason:"ticket_dependency_done" arrives, the prerequisite is closed, so start the dependent work
+□ when a ticket_ready wake (woke_by:"ticket_ready") with payload reason:"ticket_dependency_done" arrives, the prerequisite is closed, so start the dependent work
 ```
 
 ## How to set priority

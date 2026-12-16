@@ -173,7 +173,7 @@ MCP ツールとして以下を公開しています。`agent_id` は各エー�
 | ツール | 役割 |
 |---|---|
 | `open_ticket` | チケット起票（`repos` 省略／空 = 全横断。本文は FTS5 索引化。`depends_on` で先行チケットを指定。存在しない id は拒否し何も作らない） |
-| `add_ticket_dependency` | 既存チケット間に依存を張る（`from_ticket` が `to_ticket` の先行。循環は拒否、重複は冪等。警告のみでブロックしない。全先行が `closed` になると `to_ticket` の担当者へ `task_ready` を wake） |
+| `add_ticket_dependency` | 既存チケット間に依存を張る（`from_ticket` が `to_ticket` の先行。循環は拒否、重複は冪等。警告のみでブロックしない。全先行が `closed` になると `to_ticket` の担当者とその未完了タスクの担当へ `ticket_ready` を wake） |
 | `remove_ticket_dependency` | チケット間の依存を削除（辺がなければ `removed:false`） |
 | `update_ticket` | チケット更新（`version-CAS`。競合は `conflict` 返却でブロックしない） |
 | `list_tickets` | 一覧／検索（各件に `depends_on`／`blocked_by_open` を付与。`priority` の降順、同じなら古い順。`status`／`repo`／`query` で FTS5 全文検索。`limit` の既定は 100 件。repo 指定時は全横断も含む） |
@@ -232,7 +232,7 @@ MCP ツールとして以下を公開しています。`agent_id` は各エー�
 
 | ツール | 役割 |
 |---|---|
-| `wait_for_unblock` | long-poll。「依存タスク ready / 自分宛か全体宛の未読の board 投稿 / overlap / timeout」のいずれかまでブロックし、理由（`woke_by`）を返す。返した投稿は既読になる |
+| `wait_for_unblock` | long-poll。「依存タスク ready（`task_ready`）/ 先行チケット close（`ticket_ready`）/ 自分宛か全体宛の未読の board 投稿 / overlap / timeout」のいずれかまでブロックし、理由（`woke_by`）を返す。返した投稿は既読になる |
 
 #### board の既読・未読
 
