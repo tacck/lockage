@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "lockage@0.9.8"
+        "lockage@0.9.9"
       ],
       "disabled": false
     }
