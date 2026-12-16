@@ -44,7 +44,7 @@ Use this Power at the following times.
 
 ## Available MCP Tools
 
-The tools the lockage MCP server exposes by default (the `core` tools (28)). The role is a one-line summary of the tool table in lockage's own README.md.
+The tools the lockage MCP server exposes by default (the `core` tools (30)). The role is a one-line summary of the tool table in lockage's own README.md.
 
 In addition, there is the cleanup `publisher` set (acquire_publish_lock and 6 others) that only `lockage-publish` uses, and
 the `maintenance` set (reclaim_orphan_worktrees and 3 others) a human uses for maintenance, diagnosis. These are exposed only when enabled at server startup
@@ -74,7 +74,9 @@ from the agents (the `publisher` set is enabled by `lockage-publish` itself, so 
 
 | Tool | Role |
 |---|---|
-| `open_ticket` | Open a ticket (`repos` omitted/empty = involved in any repo. The body is full-text searchable) |
+| `open_ticket` | Open a ticket (`repos` omitted/empty = involved in any repo. The body is full-text searchable. `depends_on` sets prerequisite tickets) |
+| `add_ticket_dependency` | Set a dependency between existing tickets (`from_ticket` is the prerequisite of `to_ticket`. Cycles rejected. Warning only, never blocks) |
+| `remove_ticket_dependency` | Remove a ticket dependency |
 | `update_ticket` | Update a ticket (version-CAS. A conflict returns `conflict` and does not block) |
 | `list_tickets` | List/search tickets (`status`/`repo`/`query` for FTS5 full-text search) |
 | `read_ticket` | Get one ticket (includes `integration_branch`/`ticket_ready_at`/`repos`) |

@@ -135,13 +135,13 @@ This is not a strict partition, just a guide to align how values are assigned.
 
 ---
 
-## Provided tools (37)
+## Provided tools (39)
 
 The following are exposed as MCP tools. `agent_id` is the identifier each agent names (within the single-host trust boundary).
 
 ### Tool sets (`LOCKAGE_TOOLSETS`)
 
-By default only the `core` tools that agents use (28) are exposed. The other sets are enabled at server startup with the environment variable `LOCKAGE_TOOLSETS` (comma-separated). For a tool that belongs to a set, the role column in the table below begins with "Set: …".
+By default only the `core` tools that agents use (30) are exposed. The other sets are enabled at server startup with the environment variable `LOCKAGE_TOOLSETS` (comma-separated). For a tool that belongs to a set, the role column in the table below begins with "Set: …".
 
 | Set | How to enable | Tools |
 |---|---|---|
@@ -172,10 +172,12 @@ A ticket is a cross-cutting, long-lived, un-claimed aggregation unit for issues.
 
 | Tool | Role |
 |---|---|
-| `open_ticket` | Open a ticket (`repos` omitted/empty = cross-cutting over all. The body is FTS5-indexed) |
+| `open_ticket` | Open a ticket (`repos` omitted/empty = cross-cutting over all. The body is FTS5-indexed. `depends_on` sets prerequisite tickets; a non-existent id is rejected and nothing is created: returns `{ok:false, reason:"not_found", detail}`; on success returns the ticket object as-is) |
+| `add_ticket_dependency` | Set a dependency between existing tickets (`from_ticket` is the prerequisite of `to_ticket`. Cycles are rejected, duplicates are idempotent. Warning only: never blocks. When all prerequisites are closed, the assignee of `to_ticket` and the assignees of its unfinished tasks get a `ticket_ready` wake) |
+| `remove_ticket_dependency` | Remove a ticket dependency (`removed:false` if it does not exist) |
 | `update_ticket` | Update a ticket (`version-CAS`. A conflict returns `conflict` and does not block) |
-| `list_tickets` | List/search (descending `priority`, older first on ties. `status`/`repo`/`query` for FTS5 full-text search. `limit` defaults to 100. When `repo` is given, cross-cutting ones are included too) |
-| `read_ticket` | Get one ticket (includes `integration_branch`/`ticket_ready_at`/`repos`. For the publisher) |
+| `list_tickets` | List/search (each item carries `depends_on`/`blocked_by_open`. descending `priority`, older first on ties. `status`/`repo`/`query` for FTS5 full-text search. `limit` defaults to 100. When `repo` is given, cross-cutting ones are included too) |
+| `read_ticket` | Get one ticket (includes `integration_branch`/`ticket_ready_at`/`repos` and `depends_on`/`blocked_by_open`/`blocks`. `warnings` when prerequisites are unfinished. For the publisher) |
 | `clear_integration_branch` | Set: publisher. Reset `integration_branch` to NULL (post-PR-merge cleanup. system column, version-invariant, idempotent) |
 | `close_ticket_on_merge` | Set: publisher. Flip a ticket to `closed` after a PR merge (reconcile-only. Following the same idea as `clear_integration_branch`, it is separated from `update_ticket` (version-CAS) and leaves version invariant. Idempotent and one-way via a local CAS on `status != closed`) |
 | `link_task_to_ticket` | Re-link a task to its parent ticket (`ticket_id=null` to unlink) |
@@ -230,7 +232,7 @@ An advisory lock so that multiple `lockage-publish` processes launched at once d
 
 | Tool | Role |
 |---|---|
-| `wait_for_unblock` | Long-poll. Blocks until one of "dependency task ready / unread board post addressed to you or to all / overlap / timeout," and returns the reason (`woke_by`). Returned posts are marked read |
+| `wait_for_unblock` | Long-poll. Blocks until one of "dependency task ready (`task_ready`) / prerequisite ticket closed (`ticket_ready`) / unread board post addressed to you or to all / overlap / timeout," and returns the reason (`woke_by`). Returned posts are marked read |
 
 #### Read / unread on the board
 

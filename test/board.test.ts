@@ -294,6 +294,43 @@ test('wait_for_unblock: returns with task_ready once the waited task becomes rea
   assert.equal(r.woke_by, 'task_ready');
 });
 
+test('wait_for_unblock: ticket_ready wake returns woke_by ticket_ready, and a taskId waiter still blocked is not woken by task_ready', async () => {
+  const blocker = createTask(cdb, { repo: 'r', title: 'blocker' });
+  const blocked = createTask(cdb, { repo: 'r', title: 'blocked' });
+  cdb.db
+    .prepare(
+      `INSERT INTO task_edges (from_task, to_task, kind, host_id, origin)
+       VALUES (?, ?, 'blocks', 'host-test', 'local')`,
+    )
+    .run(blocker.id, blocked.id);
+  wake(cdb, 'A', 'ticket_ready', { reason: 'ticket_dependency_done' });
+  const r = await waitForUnblock(cdb, { agentId: 'A', taskId: blocked.id, timeoutSec: 5, pollMs: 20 });
+  assert.equal(r.woke_by, 'ticket_ready');
+  assert.deepEqual(r.payload, [{ reason: 'ticket_dependency_done' }]);
+});
+
+test('migrate: rebuilds an old wakes table whose CHECK lacks ticket_ready, keeping rows', () => {
+  const db = cdb.db;
+  db.exec('DROP TABLE wakes');
+  db.exec(`
+    CREATE TABLE wakes (
+      id TEXT PRIMARY KEY, target TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('overlap','task_ready','board')),
+      payload TEXT, created_at INTEGER NOT NULL, consumed_at INTEGER,
+      host_id TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'local'
+    );
+    CREATE INDEX idx_wakes_pending ON wakes(target, kind, consumed_at);
+  `);
+  db.prepare(
+    `INSERT INTO wakes (id, target, kind, payload, created_at, host_id) VALUES ('w1','A','task_ready','{}',?,'h')`,
+  ).run(unixNow());
+  migrate(db);
+  migrate(db); // idempotent
+  wake(cdb, 'A', 'ticket_ready', { x: 1 });
+  assert.equal(takePendingWakes(cdb, 'A', 'ticket_ready').length, 1);
+  assert.equal(takePendingWakes(cdb, 'A', 'task_ready').length, 1, 'existing row is kept');
+});
+
 test('wait_for_unblock: timeout if nothing happens', async () => {
   const r = await waitForUnblock(cdb, { agentId: 'A', timeoutSec: 1, pollMs: 50 });
   assert.equal(r.woke_by, 'timeout');

@@ -35,7 +35,7 @@ export interface BoardMessage {
 export interface WakeRow {
   id: string;
   target: string;
-  kind: 'overlap' | 'task_ready' | 'board';
+  kind: 'overlap' | 'task_ready' | 'ticket_ready' | 'board';
   payload: string | null;
   created_at: number;
   consumed_at: number | null;
@@ -705,7 +705,7 @@ export function isReady(cdb: CoordDb, taskId: string): boolean {
   return blockers.every((b) => b.status === 'done');
 }
 
-export type WokeBy = 'task_ready' | 'board' | 'overlap' | 'timeout';
+export type WokeBy = 'task_ready' | 'ticket_ready' | 'board' | 'overlap' | 'timeout';
 export interface UnblockResult {
   woke_by: WokeBy;
   payload?: unknown;
@@ -719,6 +719,8 @@ const sleep = (ms: number): Promise<void> =>
  * Internally it short-interval polls (sufficient for Phase 1 / a single process). Client-side polling disappears.
  *
  *   a) the waited task became ready (all deps done) → woke_by:"task_ready"
+ *   a') a prerequisite ticket of mine closed (wake kind ticket_ready, payload.reason:"ticket_dependency_done")
+ *      → woke_by:"ticket_ready". Kept apart from task_ready so a ticket notice never looks like "my task is ready".
  *   b) an unread board message for me or for everyone (from my read position in board_cursors, so a
  *      post that arrived while I was not waiting still counts) → woke_by:"board", and the read
  *      position advances past the returned posts. System kinds and my own posts do not wake.
@@ -752,6 +754,15 @@ export async function waitForUnblock(
       return {
         woke_by: 'task_ready',
         payload: readyWakes.map((w) => (w.payload ? JSON.parse(w.payload) : null)),
+      };
+    }
+
+    // a') ticket dependency notice (prerequisite ticket closed). A separate kind from task_ready.
+    const ticketWakes = takePendingWakes(cdb, args.agentId, 'ticket_ready');
+    if (ticketWakes.length > 0) {
+      return {
+        woke_by: 'ticket_ready',
+        payload: ticketWakes.map((w) => (w.payload ? JSON.parse(w.payload) : null)),
       };
     }
 
