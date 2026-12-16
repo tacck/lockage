@@ -91,6 +91,18 @@ CREATE TABLE IF NOT EXISTS task_edges (
 );
 CREATE INDEX IF NOT EXISTS idx_edges_to ON task_edges(to_task);
 
+-- ---------- ticket_edges: チケット間の依存 DAG (from_ticket が先行し to_ticket を blocks する) ----------
+-- 警告のみで操作はブロックしない (warn-never-block)。task_edges と同じ構造。
+CREATE TABLE IF NOT EXISTS ticket_edges (
+    from_ticket TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    to_ticket   TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL DEFAULT 'blocks' CHECK (kind IN ('blocks')),
+    host_id     TEXT NOT NULL,
+    origin      TEXT NOT NULL DEFAULT 'local',
+    PRIMARY KEY (from_ticket, to_ticket)
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_edges_to ON ticket_edges(to_ticket);
+
 -- ---------- claims: advisory lease over file globs ----------
 CREATE TABLE IF NOT EXISTS claims (
     id            TEXT PRIMARY KEY,
@@ -244,8 +256,8 @@ CREATE INDEX IF NOT EXISTS idx_merge_state ON merge_queue(state, seq);
 CREATE TABLE IF NOT EXISTS wakes (
     id            TEXT PRIMARY KEY,
     target        TEXT NOT NULL,               -- the agent_id to wake
-    kind          TEXT NOT NULL                -- overlap|task_ready|board (currently only overlap goes through this table)
-                     CHECK (kind IN ('overlap','task_ready','board')),
+    kind          TEXT NOT NULL                -- overlap|task_ready|ticket_ready|board
+                     CHECK (kind IN ('overlap','task_ready','ticket_ready','board')),
     payload       TEXT,                        -- JSON (originating agent / files, etc.)
     created_at    INTEGER NOT NULL,
     consumed_at   INTEGER,                     -- consumed time (NULL = pending)

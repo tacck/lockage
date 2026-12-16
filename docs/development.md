@@ -82,7 +82,7 @@ lockage/
 ├── src/
 │   ├── index.ts          MCP server body (stdio + registration of all tools)
 │   ├── db/
-│   │   ├── schema.sql     SQLite schema (12 tables + 1 FTS5)
+│   │   ├── schema.sql     SQLite schema (14 tables + 1 FTS5)
 │   │   └── index.ts       DB connection, PRAGMA, idempotent schema application
 │   └── lockage/          coordination logic
 │       ├── claim.ts       atomic CAS claim / lease sweep / heartbeat

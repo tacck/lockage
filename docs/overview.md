@@ -77,6 +77,7 @@ A transient signal that wakes `wait_for_unblock` (a single long-poll). Unlike th
 | woke_by | trigger |
 |---|---|
 | `task_ready` | a dependency task you were waiting on became done, and your task can now start |
+| `ticket_ready` | a prerequisite ticket you depend on was closed (payload `reason:"ticket_dependency_done"`) |
 | `board` | an **unread** board post addressed to you or to everyone arrived |
 | `overlap` | another agent stepped into your area of responsibility (dirty / claim) |
 | `timeout` | nothing happened and it timed out |
@@ -193,6 +194,12 @@ sequenceDiagram
 
 When a task becomes done, a `task_ready` wake flies to the assignees of downstream tasks that were waiting on it via `depends_on`. The downstream assignee's `wait_for_unblock` wakes with `woke_by:"task_ready"` and can start right away.
 
+### 4.3 Ticket dependencies (warn only)
+
+A ticket can name prerequisite tickets (tickets to resolve first) explicitly instead of leaving it to comments. Set them with `open_ticket(depends_on)`, or add and remove them later with `add_ticket_dependency` / `remove_ticket_dependency`. Edges are stored in `ticket_edges`, and an edge that would form a cycle is rejected. `read_ticket` returns `depends_on`, `blocked_by_open` (prerequisites not yet closed) and `blocks`; `list_tickets` returns `depends_on` and `blocked_by_open` (the same count) per item.
+
+This follows the same warn-never-block principle as file coordination (section 6). `claim_task`, `update_ticket(status:"in_progress")` and `read_ticket` return `warnings` while a prerequisite is unfinished, but never refuse the operation. When a prerequisite ticket closes, a `ticket_ready` wake (payload `reason:"ticket_dependency_done"`) flies to the assignee of the dependent ticket and the assignees of its unfinished tasks, so `wait_for_unblock` wakes with `woke_by:"ticket_ready"`. It is a separate kind from `task_ready`, so an agent waiting on a specific `task_id` is not woken by it. The same notice is sent when `remove_ticket_dependency` removes the last unfinished prerequisite.
+
 ---
 
 ## 5. Handoff and interruption
@@ -269,6 +276,7 @@ All the signals so far are gathered into a single long-poll of `wait_for_unblock
 flowchart TD
     WFU["wait_for_unblock(agent_id, task_id?)"] --> CHECK{"did anything happen?"}
     CHECK -->|a dependency task became ready| R1["woke_by: task_ready"]
+    CHECK -->|a prerequisite ticket closed| R5["woke_by: ticket_ready"]
     CHECK -->|an unread board post to you/everyone| R2["woke_by: board<br/>(returned posts become read)"]
     CHECK -->|an overlap in your area| R3["woke_by: overlap"]
     CHECK -->|nothing happened| R4["woke_by: timeout"]

@@ -135,13 +135,13 @@ DB（台帳）は既定で `~/.lockage/lockage.sqlite` に作られるので、�
 
 ---
 
-## 提供ツール（37）
+## 提供ツール（39）
 
 MCP ツールとして以下を公開しています。`agent_id` は各エージェントが名乗る識別子です（単一ホストの信頼境界内）。
 
 ### ツールの組（`LOCKAGE_TOOLSETS`）
 
-既定では、エージェントが使う `core` のツール（28 個）だけを公開します。ほかの組は、サーバの起動時に環境変数 `LOCKAGE_TOOLSETS`（カンマ区切り）で有効にします。組に入るツールは、下の表の役割の欄に「組: …」と書いています。
+既定では、エージェントが使う `core` のツール（30 個）だけを公開します。ほかの組は、サーバの起動時に環境変数 `LOCKAGE_TOOLSETS`（カンマ区切り）で有効にします。組に入るツールは、下の表の役割の欄に「組: …」と書いています。
 
 | 組 | 有効にする方法 | ツール |
 |---|---|---|
@@ -172,10 +172,12 @@ MCP ツールとして以下を公開しています。`agent_id` は各エー�
 
 | ツール | 役割 |
 |---|---|
-| `open_ticket` | チケット起票（`repos` 省略／空 = 全横断。本文は FTS5 索引化） |
+| `open_ticket` | チケット起票（`repos` 省略／空 = 全横断。本文は FTS5 索引化。`depends_on` で先行チケットを指定。存在しない id は拒否し何も作らず `{ok:false, reason:"not_found", detail}` を返す。成功時はチケットのオブジェクトをそのまま返す） |
+| `add_ticket_dependency` | 既存チケット間に依存を張る（`from_ticket` が `to_ticket` の先行。循環は拒否、重複は冪等。警告のみでブロックしない。全先行が `closed` になると `to_ticket` の担当者とその未完了タスクの担当へ `ticket_ready` を wake） |
+| `remove_ticket_dependency` | チケット間の依存を削除（辺がなければ `removed:false`） |
 | `update_ticket` | チケット更新（`version-CAS`。競合は `conflict` 返却でブロックしない） |
-| `list_tickets` | 一覧／検索（`priority` の降順、同じなら古い順。`status`／`repo`／`query` で FTS5 全文検索。`limit` の既定は 100 件。repo 指定時は全横断も含む） |
-| `read_ticket` | チケット 1 件取得（`integration_branch`／`ticket_ready_at`／`repos` を含む。publisher 用） |
+| `list_tickets` | 一覧／検索（各件に `depends_on`／`blocked_by_open` を付与。`priority` の降順、同じなら古い順。`status`／`repo`／`query` で FTS5 全文検索。`limit` の既定は 100 件。repo 指定時は全横断も含む） |
+| `read_ticket` | チケット 1 件取得（`integration_branch`／`ticket_ready_at`／`repos`、`depends_on`／`blocked_by_open`／`blocks` を含む。先行未完了なら `warnings`。publisher 用） |
 | `clear_integration_branch` | 組: publisher。`integration_branch` を NULL に戻す（PR マージ後クリーンアップ。system 列・version 不変・冪等） |
 | `close_ticket_on_merge` | 組: publisher。PR マージ後にチケットを `closed` に倒す（reconcile 専用。`clear_integration_branch` と同じ思想で `update_ticket`（version-CAS）とは分離し version 不変。`status != closed` の局所 CAS で冪等・一方向） |
 | `link_task_to_ticket` | タスクを親チケットに結び直す（`ticket_id=null` で解除） |
@@ -230,7 +232,7 @@ MCP ツールとして以下を公開しています。`agent_id` は各エー�
 
 | ツール | 役割 |
 |---|---|
-| `wait_for_unblock` | long-poll。「依存タスク ready / 自分宛か全体宛の未読の board 投稿 / overlap / timeout」のいずれかまでブロックし、理由（`woke_by`）を返す。返した投稿は既読になる |
+| `wait_for_unblock` | long-poll。「依存タスク ready（`task_ready`）/ 先行チケット close（`ticket_ready`）/ 自分宛か全体宛の未読の board 投稿 / overlap / timeout」のいずれかまでブロックし、理由（`woke_by`）を返す。返した投稿は既読になる |
 
 #### board の既読・未読
 

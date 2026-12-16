@@ -49,8 +49,13 @@ import {
   linkTaskToTicket,
   getTicket,
   ticketRepos,
+  TicketDependencyError,
   clearIntegrationBranch,
   closeTicketOnMerge,
+  addTicketDependency,
+  removeTicketDependency,
+  ticketDependencies,
+  ticketWarnings,
 } from './lockage/tickets.js';
 import {
   assignWorktree,
@@ -265,7 +270,13 @@ export function buildServer(
     },
     async (a) => {
       heartbeat(cdb, a.agent_id);
-      return ok(claimTask(cdb, a.task_id, a.agent_id, a.expected_version));
+      const r = claimTask(cdb, a.task_id, a.agent_id, a.expected_version);
+      // 親チケットに未完了の先行チケットがあれば警告を付ける (ブロックはしない)
+      if (r.ok) {
+        const t = getTask(cdb.db, a.task_id);
+        return ok({ ...r, ...ticketWarnings(cdb, t?.ticket_id) });
+      }
+      return ok(r);
     },
   );
 
@@ -437,7 +448,7 @@ export function buildServer(
     'open_ticket',
     {
       description:
-        'Create a ticket. A ticket groups multiple tasks and is a work unit that eventually becomes a PR from an integration branch; it is not claimed (it is distinct from a GitHub Issue). Omitting or leaving repos empty makes a ticket that relates to any repo. The title and body are full-text searchable via list_tickets\' query.',
+        'Create a ticket. A ticket groups multiple tasks and is a work unit that eventually becomes a PR from an integration branch; it is not claimed (it is distinct from a GitHub Issue). Omitting or leaving repos empty makes a ticket that relates to any repo. The title and body are full-text searchable via list_tickets\' query. On success it returns the ticket object as-is. If a depends_on id does not exist, nothing is created and it returns {ok:false, reason:"not_found", detail}.',
       inputSchema: {
         title: z.string(),
         body: z.string().nullable().optional(),
@@ -450,18 +461,57 @@ export function buildServer(
             'priority (integer, default 0). Larger is higher priority. Ties break by created_at ascending (oldest first). Negatives are allowed (explicitly deprioritize). Guide: -10=low / 0=normal / 10=high / 100=interrupt (top)',
           ),
         created_by: z.string().nullable().optional(),
+        depends_on: z
+          .array(z.string())
+          .optional()
+          .describe('ids of tickets that must be resolved first (prerequisites). Warning only, never blocks. A non-existent id is rejected and nothing is created'),
       },
     },
-    async (a) =>
-      ok(
+    async (a) => {
+      try {
+        return ok(
         openTicket(cdb, {
           title: a.title,
           body: a.body ?? null,
           repos: a.repos,
           priority: a.priority,
           createdBy: a.created_by ?? null,
+          dependsOn: a.depends_on,
         }),
-      ),
+        );
+      } catch (e) {
+        if (e instanceof TicketDependencyError) {
+          return ok({ ok: false, reason: 'not_found', detail: e.message });
+        }
+        throw e;
+      }
+    },
+  );
+
+  server.registerTool(
+    'add_ticket_dependency',
+    {
+      description:
+        'Add a dependency between two existing tickets. to_ticket depends on from_ticket (from_ticket is the prerequisite to resolve first). Warning only: it never blocks update_ticket / claim_task / close. When from_ticket is closed (and all other prerequisites are closed), the assignee of to_ticket (and the assignees of its unfinished tasks) gets a ticket_ready wake. If it would create a cycle, returns {ok:false, reason:"cycle"}; "not_found" if a ticket is missing; "self" if both ids are the same. Re-adding the same edge is idempotent.',
+      inputSchema: {
+        from_ticket: z.string().describe('the prerequisite ticket (resolved first)'),
+        to_ticket: z.string().describe('the dependent ticket (waits for from_ticket)'),
+      },
+    },
+    async (a) => ok(addTicketDependency(cdb, a.from_ticket, a.to_ticket)),
+  );
+
+  server.registerTool(
+    'remove_ticket_dependency',
+    {
+      description:
+        'Remove a dependency between two tickets. Returns {ok:true, removed:false} if the edge does not exist.',
+      inputSchema: {
+        from_ticket: z.string().describe('the prerequisite ticket'),
+        to_ticket: z.string().describe('the dependent ticket'),
+      },
+    },
+    async (a) => ok(removeTicketDependency(cdb, a.from_ticket, a.to_ticket)),
   );
 
   server.registerTool(
@@ -484,24 +534,26 @@ export function buildServer(
         assignee: z.string().nullable().optional(),
       },
     },
-    async (a) =>
-      ok(
-        updateTicket(cdb, {
-          ticketId: a.ticket_id,
-          expectedVersion: a.expected_version,
-          status: a.status,
-          body: a.body,
-          priority: a.priority,
-          assignee: a.assignee,
-        }),
-      ),
+    async (a) => {
+      const r = updateTicket(cdb, {
+        ticketId: a.ticket_id,
+        expectedVersion: a.expected_version,
+        status: a.status,
+        body: a.body,
+        priority: a.priority,
+        assignee: a.assignee,
+      });
+      // 未完了の先行がある状態で in_progress にしたときは警告を付ける (ブロックはしない)
+      if (r.ok && a.status === 'in_progress') return ok({ ...r, ...ticketWarnings(cdb, a.ticket_id) });
+      return ok(r);
+    },
   );
 
   server.registerTool(
     'list_tickets',
     {
       description:
-        'List and search tickets (regardless of status/query, highest priority first, oldest first on ties). Filter by status. Passing repo returns tickets related to that repo plus tickets related to any repo. query full-text searches the title and body. Each ticket carries repos (empty means it relates to any repo).',
+        'List and search tickets (regardless of status/query, highest priority first, oldest first on ties). Filter by status. Passing repo returns tickets related to that repo plus tickets related to any repo. query full-text searches the title and body. Each ticket carries repos (empty means it relates to any repo), depends_on (prerequisite ids and statuses), and blocked_by_open (count of prerequisites not closed).',
       inputSchema: {
         status: z.enum(['open', 'in_progress', 'closed']).optional(),
         repo: z.string().optional(),
@@ -517,7 +569,7 @@ export function buildServer(
     'read_ticket',
     {
       description:
-        'Read a single ticket ({ticket:null} if missing). Includes the integration branch name (integration_branch), the time ticket_ready was emitted (ticket_ready_at), and repos.',
+        'Read a single ticket ({ticket:null} if missing). Includes the integration branch name (integration_branch), the time ticket_ready was emitted (ticket_ready_at), and repos. Also includes depends_on (prerequisite tickets with id/title/status), blocked_by_open (count of unfinished prerequisites) and blocks (dependent tickets); a warnings field is added when prerequisites are unfinished (warning only, never blocks).',
       inputSchema: {
         ticket_id: z.string(),
       },
@@ -525,7 +577,18 @@ export function buildServer(
     async (a) => {
       const ticket = getTicket(cdb, a.ticket_id);
       if (!ticket) return ok({ ticket: null });
-      return ok({ ticket: { ...ticket, repos: ticketRepos(cdb, a.ticket_id) } });
+      const deps = ticketDependencies(cdb, a.ticket_id);
+      const openCount = deps.depends_on.filter((t) => t.status !== 'closed').length;
+      return ok({
+        ticket: {
+          ...ticket,
+          repos: ticketRepos(cdb, a.ticket_id),
+          depends_on: deps.depends_on,
+          blocked_by_open: openCount,
+          blocks: deps.blocks,
+        },
+        ...ticketWarnings(cdb, a.ticket_id),
+      });
     },
   );
 
@@ -986,7 +1049,7 @@ export function buildServer(
     'wait_for_unblock',
     {
       description:
-        'Wait once until one of the following happens: a task you are waiting on becomes ready; an unread board post addressed to you or to everyone; an overlap with another agent; or timeout. Returns what woke you via woke_by. Unread is counted from where you last read, so a post that arrived while you were working or between waits still wakes you; the returned posts are then marked read. Posts addressed to you count from the start even before your first call (e.g. a handoff_task to you before you launched), posts to everyone from your first lockage call made as yourself (e.g. the post_board that names you; block_task / resume_task / handoff_task do not count, as they may be called on your behalf). At most 100 posts per call; the rest wake the next call. Your own posts and ticket_ready / pr_opened / pr_updated / pr_merged do not wake you (read_board still returns them). Use it instead of repeatedly polling lists.',
+        'Wait once until one of the following happens: a task you are waiting on becomes ready (woke_by task_ready); a prerequisite ticket of yours closes (woke_by ticket_ready); an unread board post addressed to you or to everyone; an overlap with another agent; or timeout. Returns what woke you via woke_by. Unread is counted from where you last read, so a post that arrived while you were working or between waits still wakes you; the returned posts are then marked read. Posts addressed to you count from the start even before your first call (e.g. a handoff_task to you before you launched), posts to everyone from your first lockage call made as yourself (e.g. the post_board that names you; block_task / resume_task / handoff_task do not count, as they may be called on your behalf). At most 100 posts per call; the rest wake the next call. Your own posts and ticket_ready / pr_opened / pr_updated / pr_merged do not wake you (read_board still returns them). Use it instead of repeatedly polling lists.',
       inputSchema: {
         agent_id: z.string(),
         task_id: z.string().optional().describe('the task whose dependency resolution you are waiting for'),
